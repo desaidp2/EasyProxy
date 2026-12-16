@@ -27,6 +27,7 @@ from routes.recordings import setup_recording_routes
 from routes.wg_tunnels import setup_wg_tunnel_routes
 from routes.tor_proxy import setup_tor_proxy_routes
 from routes.cloudflared import setup_cloudflared_routes
+from routes.cinejoy_addon import setup_cinejoy_addon_routes
 
 logger = logging.getLogger(__name__)
 
@@ -164,6 +165,7 @@ def create_app():
     setup_tor_proxy_routes(app)
     # Cloudflare Quick / Named Tunnel admin API
     setup_cloudflared_routes(app)
+    setup_cinejoy_addon_routes(app)
     
     # Gestore OPTIONS generico per CORS
     app.router.add_route('OPTIONS', '/{tail:.*}', proxy.handle_options)
