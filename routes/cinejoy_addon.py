@@ -92,6 +92,15 @@ async def _stream(request):
     return web.json_response({"streams": streams})
 
 
+async def _cinejoy_cors_headers(request, response):
+    """Allow Stremio clients on other origins to fetch addon resources."""
+    if request.path.startswith("/cinejoy/"):
+        response.headers["Access-Control-Allow-Origin"] = "*"
+        response.headers["Access-Control-Allow-Methods"] = "GET, OPTIONS"
+        response.headers["Access-Control-Allow-Headers"] = "*"
+
+
 def setup_cinejoy_addon_routes(app):
+    app.on_response_prepare.append(_cinejoy_cors_headers)
     app.router.add_get("/cinejoy/manifest.json", _manifest)
     app.router.add_get("/cinejoy/stream/{type:movie|series}/{id}.json", _stream)
