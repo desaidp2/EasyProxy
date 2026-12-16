@@ -12,7 +12,7 @@ from extractors.base import ExtractorError
 ADDON_ID = "community.easyproxy.cinejoy"
 ADDON_VERSION = "1.0.0"
 TMDB_BASE = "https://api.themoviedb.org/3"
-IMDB_RE = re.compile(r"^tt\\d+$")
+IMDB_RE = re.compile(r"^tt\d+$")
 
 
 def _manifest(request):
