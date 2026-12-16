@@ -24,6 +24,7 @@ from extractors.base import BaseExtractor, ExtractorError
 logger = logging.getLogger(__name__)
 
 _API = "https://api.wecollege.net"
+_SUBS_API = "https://subtitles.vidy.st/search"
 BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36"
@@ -274,6 +275,20 @@ async def resolve_movy_stream(extractor, url: str, **kwargs) -> dict[str, Any]:
     # encoding pass used by Movy's own buildQuery() after title is encoded.
     params = {key: value for key, value in params.items() if value is not None}
     subtitles = _sanitize_subtitles(detail.get("subtitles"))
+    if not subtitles:
+        try:
+            subtitle_url = f"{_SUBS_API}?id={media_id}"
+            if kind == "tv":
+                subtitle_url += f"&season={int(season)}&episode={int(episode)}"
+            subtitle_resp = await extractor._make_request(
+                subtitle_url, headers={"User-Agent": BROWSER_UA},
+                retries=1, timeout=ClientTimeout(total=3),
+            )
+            subtitle_payload = json.loads(subtitle_resp.text)
+            subtitles = _sanitize_subtitles(subtitle_payload if isinstance(subtitle_payload, list)
+                                            else subtitle_payload.get("subtitles", []))
+        except Exception as exc:  # noqa: BLE001 - subtitles are optional
+            logger.debug("Movy subtitles unavailable: %s", exc)
     semaphore = asyncio.Semaphore(3)
     found: list[dict[str, Any]] = []
     failures: list[str] = []
@@ -329,6 +344,7 @@ async def resolve_movy_stream(extractor, url: str, **kwargs) -> dict[str, Any]:
     # Preserve every working server as alternatives for consumers that support
     # multi-source results; keep the first website-priority server as the
     # standard destination_url for existing EasyProxy clients.
+    found.sort(key=lambda item: servers.index(item["server"]))
     primary = found[0]
     result = extractor._result(primary["destination_url"], dict(_STREAM_HEADERS))
     result["server"] = primary["server"]
