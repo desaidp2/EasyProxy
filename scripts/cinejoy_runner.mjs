@@ -313,7 +313,9 @@ async function getServers() {
   const payload = await res.json();
   const servers = Array.isArray(payload) ? payload : payload?.servers;
   if (!Array.isArray(servers)) throw new Error("Invalid Cinejoy servers response");
-  return servers.filter((s) => s?.name && s.status === "ok");
+  // Include every named server in the API response. Status can be stale or
+  // temporarily non-ok even when its stream endpoint still returns media.
+  return servers.filter((s) => s?.name);
 }
 
 async function resolve() {
