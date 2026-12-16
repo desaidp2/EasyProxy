@@ -16,7 +16,6 @@ IMDB_RE = re.compile(r"^tt\\d+$")
 
 
 def _manifest(request):
-    base = str(request.url.origin())
     return {
         "id": ADDON_ID,
         "version": ADDON_VERSION,
@@ -87,7 +86,7 @@ async def _stream(request):
             "url": url,
             "behaviorHints": {
                 "notWebReady": True,
-                "proxyHeaders": {"request": result.get("request_headers") or {}},
+                "proxyHeaders": {"request": result.get("headers") or {}},
             },
         })
     return web.json_response({"streams": streams})
