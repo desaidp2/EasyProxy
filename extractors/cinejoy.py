@@ -154,5 +154,9 @@ class CinejoyExtractor(BaseExtractor):
                 and str(item.get("url") or "").startswith(("http://", "https://"))
             ]
         result["server"] = str(payload.get("server") or "")
+        result["available_servers"] = [
+            item["server"] for item in result.get("alternatives", [])
+            if item.get("server")
+        ]
         return result
 
