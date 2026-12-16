@@ -427,7 +427,7 @@ async function resolve() {
       Referer: `${BASE_URL}/`,
       Origin: BASE_URL,
     };
-    primary.subtitles = await mergeSubtitles(primary, target);
+    primary.subtitles = await mergeSubtitles({ captions: primary.subtitles }, target);
     primary.alternatives = found.map(({ url, server }) => ({ url, server }));
     log("Playable servers:", found.map((item) => item.server).join(", "));
     return primary;
