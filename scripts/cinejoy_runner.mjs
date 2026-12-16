@@ -324,13 +324,12 @@ async function resolve() {
   const with4k = servers.filter((s) => s["4k"] === true);
   const nebula = servers.filter((s) => s.name === "Nebula");
   const others = servers.filter((s) => !s["4k"] && s.name !== "Nebula");
-  // Il 4K si prova per primo, ma senza restringere la lista: se nessun server
-  // 4K ha una playlist valida si scende a Nebula/1080p. La qualita' finale la
-  // sceglie il DUAL manifest (_pick_video), che degrada alla variante migliore.
+  // Try every server returned by Cinejoy, not only the preferred HLS-capable
+  // subset. Some servers return direct media URLs instead of an m3u8 playlist.
   const candidateServers = [...with4k, ...nebula, ...others];
 
   if (candidateServers.length === 0) {
-    throw new Error("No active Cinejoy server found");
+    throw new Error("No Cinejoy server found");
   }
 
   const isMovie = target.type === "movie";
@@ -346,74 +345,41 @@ async function resolve() {
       log("Trying server:", server.name);
       const data = await encryptedRequest(`/${server.name}/${requestPath}`, requestPayload);
       const entries = Array.isArray(data?.stream) ? data.stream : [];
-      const primaryEntry = entries.find((e) => e?.playlist) || entries[0];
-      const playlistUrl = primaryEntry?.playlist;
-      // Same rule as the addon: some servers (e.g. Comet) hand out a raw .mkv
-      // that is not HLS and is refused by the CDN, so only an m3u8 counts.
-      if (!/^https?:\/\/[^\s]+\.m3u8(?:[?#].*)?$/i.test(String(playlistUrl || "").trim())) {
-        log(`Server ${server.name} returned no HLS playlist, skipping...`);
+      if (!entries.length) {
+        log(`Server ${server.name} returned no stream entries`);
         continue;
       }
 
-      const strictHost = playlistUrl.includes("cheaptruckrepairs.cc");
-      const check = await fetchImpl(playlistUrl, fetchOptions({
-        headers: { "User-Agent": UA, Referer: `${BASE_URL}/`, Origin: BASE_URL },
-        signal: AbortSignal.timeout(3000),
-      })).catch(() => null);
-      // Any host: a master answering 404/410 is a removed file, try the next
-      // server. A timeout only disqualifies the host known to need the probe.
-      if (check ? [404, 410].includes(check.status) || (strictHost && !check.ok) : strictHost) {
-        log(`Server ${server.name} playlist unreachable (${check?.status}), skipping...`);
-        lastError = new Error(`Cinejoy: ${server.name} playlist HTTP ${check?.status || "timeout"}`);
-        continue;
-      }
-      if (strictHost) {
-        const text = await check.text();
-        const allSubs = [...text.matchAll(/https?:\/\/[^\s"']+/g)].map(m => m[0]);
-        const videoSub = allSubs.find(u => u.includes("/video/")) || allSubs[0];
-        if (videoSub) {
-          const subRes = await fetchImpl(videoSub, fetchOptions({
+      // Preserve every usable URL returned by this server. Prefer playlist,
+      // but accept direct media URLs too so non-HLS servers aren't hidden.
+      for (const entry of entries) {
+        const mediaUrl = String(entry?.playlist || entry?.url || entry?.file || "").trim();
+        if (!/^https?:\/\//i.test(mediaUrl)) continue;
+
+        const isHls = /\.m3u8(?:[?#].*)?$/i.test(mediaUrl);
+        if (isHls) {
+          const check = await fetchImpl(mediaUrl, fetchOptions({
             headers: { "User-Agent": UA, Referer: `${BASE_URL}/`, Origin: BASE_URL },
             signal: AbortSignal.timeout(3000),
           })).catch(() => null);
-          if (!subRes || !subRes.ok) {
-            log(`Server ${server.name} sub-manifest unreachable (${subRes?.status}), skipping...`);
+          // Only reject a confirmed removed playlist. A transient probe
+          // timeout should not hide a stream that the player may still reach.
+          if (check && [404, 410].includes(check.status)) {
+            log(`Server ${server.name} playlist removed (HTTP ${check.status}), skipping entry`);
             continue;
           }
-          const subText = await subRes.text();
-          const segMatches = [...subText.matchAll(/https?:\/\/[^\s"']+\.html/g)]
-            .map(m => m[0])
-            .filter(u => !u.includes("init"));
-          if (segMatches.length > 0) {
-            const testIndices = [
-              0,
-              Math.min(5, segMatches.length - 1),
-              Math.floor(segMatches.length / 2),
-            ].filter((idx, pos, arr) => arr.indexOf(idx) === pos && idx < segMatches.length);
-            const segChecks = await Promise.all(
-              testIndices.map(i =>
-                fetchImpl(segMatches[i], fetchOptions({
-                  method: "HEAD",
-                  headers: { "User-Agent": UA, Referer: `${BASE_URL}/`, Origin: BASE_URL },
-                  signal: AbortSignal.timeout(2000),
-                })).catch(() => null)
-              )
-            );
-            if (segChecks.some(r => !r || !r.ok)) {
-              log(`Server ${server.name} segment probe failed, skipping...`);
-              continue;
-            }
-          }
+        }
+
+        if (!found.some((item) => item.url === mediaUrl)) {
+          found.push({
+            url: mediaUrl,
+            server: server.name,
+            target,
+            subtitles: sanitizeSubtitles(entry),
+          });
+          log("Found stream:", server.name, isHls ? "HLS" : "direct");
         }
       }
-
-      log("Found playable server:", server.name);
-      found.push({
-        url: playlistUrl,
-        server: server.name,
-        target,
-        subtitles: sanitizeSubtitles(primaryEntry),
-      });
     } catch (err) {
       log(`Server ${server.name} error:`, err.message);
       lastError = err;
@@ -429,11 +395,11 @@ async function resolve() {
     };
     primary.subtitles = await mergeSubtitles({ captions: primary.subtitles }, target);
     primary.alternatives = found.map(({ url, server }) => ({ url, server }));
-    log("Playable servers:", found.map((item) => item.server).join(", "));
+    log("Returned streams:", found.map((item) => item.server).join(", "));
     return primary;
   }
 
-  throw lastError || new Error("All Cinejoy servers failed to return a valid stream");
+  throw lastError || new Error("All Cinejoy servers failed to return a usable media URL");
 }
 
 try {
