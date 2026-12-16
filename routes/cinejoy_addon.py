@@ -15,8 +15,8 @@ TMDB_BASE = "https://api.themoviedb.org/3"
 IMDB_RE = re.compile(r"^tt\d+$")
 
 
-def _manifest(request):
-    return {
+async def _manifest(request):
+    return web.json_response({
         "id": ADDON_ID,
         "version": ADDON_VERSION,
         "name": "CineJoy • EasyProxy",
@@ -26,7 +26,7 @@ def _manifest(request):
         "idPrefixes": ["tt"],
         "catalogs": [],
         "behaviorHints": {"configurable": False, "configurationRequired": False},
-    }
+    })
 
 
 async def _tmdb_id(imdb_id, media_type):
@@ -93,5 +93,5 @@ async def _stream(request):
 
 
 def setup_cinejoy_addon_routes(app):
-    app.router.add_get("/cinejoy/manifest.json", lambda request: web.json_response(_manifest(request)))
+    app.router.add_get("/cinejoy/manifest.json", _manifest)
     app.router.add_get("/cinejoy/stream/{type:movie|series}/{id}.json", _stream)
