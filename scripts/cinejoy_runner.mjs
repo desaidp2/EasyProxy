@@ -340,6 +340,7 @@ async function resolve() {
     : { tmdb: target.tmdbId, season: String(target.season || 1), episode: String(target.episode || 1) };
 
   let lastError = null;
+  const found = [];
   for (const server of candidateServers) {
     try {
       log("Trying server:", server.name);
@@ -406,22 +407,30 @@ async function resolve() {
         }
       }
 
-      log("Selected working server:", server.name);
-      return {
+      log("Found playable server:", server.name);
+      found.push({
         url: playlistUrl,
-        headers: {
-          "User-Agent": UA,
-          Referer: `${BASE_URL}/`,
-          Origin: BASE_URL,
-        },
         server: server.name,
         target,
-        subtitles: await mergeSubtitles(primaryEntry, target),
-      };
+        subtitles: sanitizeSubtitles(primaryEntry),
+      });
     } catch (err) {
       log(`Server ${server.name} error:`, err.message);
       lastError = err;
     }
+  }
+
+  if (found.length) {
+    const primary = found[0];
+    primary.headers = {
+      "User-Agent": UA,
+      Referer: `${BASE_URL}/`,
+      Origin: BASE_URL,
+    };
+    primary.subtitles = await mergeSubtitles(primary, target);
+    primary.alternatives = found.map(({ url, server }) => ({ url, server }));
+    log("Playable servers:", found.map((item) => item.server).join(", "));
+    return primary;
   }
 
   throw lastError || new Error("All Cinejoy servers failed to return a valid stream");
