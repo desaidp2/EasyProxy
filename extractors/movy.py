@@ -360,6 +360,8 @@ async def resolve_movy_stream(extractor, url: str, **kwargs) -> dict[str, Any]:
 class MovyExtractor(BaseExtractor):
     """Resolve ``movy.sx`` (and ``vidfast.vc``) movie/TV pages to HLS."""
 
+    REQUEST_TIMEOUT_TOTAL = 60
+
     def __init__(self, request_headers: dict | None = None, proxies: list | None = None, bypass_warp: bool = False):
         super().__init__(request_headers or {}, proxies=proxies, extractor_name="movy", bypass_warp=bypass_warp)
         self.mediaflow_endpoint = "hls_proxy"
