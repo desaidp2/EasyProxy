@@ -142,6 +142,9 @@ class CinejoyExtractor(BaseExtractor):
         headers.setdefault("Referer", "https://cinejoy.to/")
         headers.setdefault("Origin", "https://cinejoy.to")
 
+        diagnostics = payload.get("serverDiagnostics")
+        if isinstance(diagnostics, list):
+            logger.info("Cinejoy server results: %s", json.dumps(diagnostics, separators=(",", ":")))
         logger.info("Cinejoy: extracted stream %s", stream_url[:100])
         result = self._result(stream_url, headers)
         result["subtitles"] = _sanitize_subtitles(payload.get("subtitles"))
