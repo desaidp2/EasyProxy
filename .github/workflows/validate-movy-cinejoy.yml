@@ -1,0 +1,35 @@
+name: Validate Movy and CineJoy extractors
+
+on:
+  pull_request:
+    paths:
+      - "extractors/movy.py"
+      - "extractors/cinejoy.py"
+      - "scripts/cinejoy_runner.mjs"
+      - "services/proxy_extractor.py"
+      - ".github/workflows/validate-movy-cinejoy.yml"
+  push:
+    branches:
+      - "fix/movy-cinejoy-all-servers"
+    paths:
+      - "extractors/movy.py"
+      - "extractors/cinejoy.py"
+      - "scripts/cinejoy_runner.mjs"
+      - "services/proxy_extractor.py"
+      - ".github/workflows/validate-movy-cinejoy.yml"
+
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+      - name: Compile changed Python modules
+        run: python -m py_compile extractors/movy.py extractors/cinejoy.py services/proxy_extractor.py
+      - name: Check CineJoy Node runner
+        run: node --check scripts/cinejoy_runner.mjs

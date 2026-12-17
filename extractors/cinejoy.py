@@ -132,7 +132,7 @@ class CinejoyExtractor(BaseExtractor):
             env["CINEJOY_DEBUG"] = "1"
 
         payload = await run_node_runner(_RUNNER, [normalized], env,
-                                      timeout=45, label="Cinejoy")
+                                      timeout=60, label="Cinejoy")
 
         stream_url = str(payload.get("url") or "").strip()
         if not stream_url.startswith(("http://", "https://")):
@@ -142,8 +142,24 @@ class CinejoyExtractor(BaseExtractor):
         headers.setdefault("Referer", "https://cinejoy.to/")
         headers.setdefault("Origin", "https://cinejoy.to")
 
+        diagnostics = payload.get("serverDiagnostics")
+        if isinstance(diagnostics, list):
+            logger.info("Cinejoy server results: %s", json.dumps(diagnostics, separators=(",", ":")))
         logger.info("Cinejoy: extracted stream %s", stream_url[:100])
         result = self._result(stream_url, headers)
         result["subtitles"] = _sanitize_subtitles(payload.get("subtitles"))
+        alternatives = payload.get("alternatives")
+        if isinstance(alternatives, list):
+            result["alternatives"] = [
+                {"url": str(item.get("url") or ""), "server": str(item.get("server") or "")}
+                for item in alternatives
+                if isinstance(item, dict)
+                and str(item.get("url") or "").startswith(("http://", "https://"))
+            ]
+        result["server"] = str(payload.get("server") or "")
+        result["available_servers"] = [
+            item["server"] for item in result.get("alternatives", [])
+            if item.get("server")
+        ]
         return result
 

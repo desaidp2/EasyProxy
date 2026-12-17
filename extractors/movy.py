@@ -9,18 +9,22 @@ carries a ready master playlist, so no Node runner is needed.
 :func:`resolve_movy_stream` and keeps its runner as fallback.
 """
 
+import asyncio
 import base64
 import json
 import logging
 import re
 from typing import Any
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urlencode, urlparse
+
+from aiohttp import ClientTimeout
 
 from extractors.base import BaseExtractor, ExtractorError
 
 logger = logging.getLogger(__name__)
 
 _API = "https://api.wecollege.net"
+_SUBS_API = "https://subtitles.vidy.st/search"
 BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36"
@@ -208,36 +212,155 @@ def _validate_and_normalize(url: str, **kwargs) -> str:
 
 
 async def resolve_movy_stream(extractor, url: str, **kwargs) -> dict[str, Any]:
-    """Resolve a movy.sx / vidfast.vc page through the movy API."""
+    """Resolve every original-audio Movy server and return a playable fallback.
+
+    The Movy player sends full title/year/IMDb metadata to each server. The old
+    EasyProxy implementation queried only Miami and omitted that metadata,
+    which made it miss sources that the website itself could play.
+    """
     extractor._apply_routing_kwargs(url, kwargs)
-    match = _PATH_RE.search(urlparse(_validate_and_normalize(url, **kwargs)).path)
+    normalized = _validate_and_normalize(url, **kwargs)
+    match = _PATH_RE.search(urlparse(normalized).path)
     kind, tmdb, season, episode = match.groups()
     kind = kind.lower()
+    media_id = str(tmdb)
+
+    # The site's player uses these 13 original-audio servers in this order.
+    # Dubbed-language and anime-only servers are intentionally not included.
+    servers = (
+        "miami", "boise", "nashville", "chicago", "vegas", "reno", "oakland",
+        "seattle", "phoenix", "atlanta", "portland", "austin", "dallas",
+    )
 
     seed_resp = await extractor._make_request(
-        f"{_API}/seed?mediaId={tmdb}", headers=dict(_API_HEADERS)
+        f"{_API}/seed?mediaId={media_id}",
+        headers=dict(_API_HEADERS),
+        retries=1,
+        timeout=ClientTimeout(total=5),
     )
-    seed = str(json.loads(seed_resp.text)["seed"])
+    try:
+        seed = str(json.loads(seed_resp.text)["seed"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ExtractorError("Movy: seed response was invalid") from exc
 
-    api_url = f"{_API}/miami/sources?mediaType={kind}&tmdbId={tmdb}"
-    if kind == "tv":
-        api_url += f"&seasonId={int(season)}&episodeId={int(episode)}"
-    api_url += f"&enc=2&seed={quote(seed, safe='')}"
-    sources_resp = await extractor._make_request(api_url, headers=dict(_API_HEADERS))
-    payload = json.loads(decrypt_movy(sources_resp.text, seed, tmdb))
+    # Movy's frontend sends the same page metadata with every source request.
+    # This is optional because the API can sometimes resolve from TMDB id alone.
+    detail: dict[str, Any] = {}
+    try:
+        detail_resp = await extractor._make_request(
+            normalized, headers={"User-Agent": BROWSER_UA},
+            retries=1, timeout=ClientTimeout(total=3),
+        )
+        match_data = re.search(r"__NEXT_DATA__[^>]*>(.*?)</script>", detail_resp.text, re.S)
+        if match_data:
+            page_data = json.loads(match_data.group(1))
+            detail = (page_data.get("props", {}).get("pageProps", {}).get("details") or {})
+    except Exception as exc:  # noqa: BLE001 - page metadata is an optional enhancement
+        logger.debug("Movy: optional page metadata unavailable: %s", exc)
 
-    playlist = str(payload.get("playlist") or "").strip()
-    if not playlist.startswith("https://"):
-        raise ExtractorError("Movy: no playable playlist")
+    title = detail.get("title")
+    params = {
+        "title": quote(str(title), safe="") if title else None,
+        "mediaType": kind,
+        "year": detail.get("year"),
+        "totalSeasons": len(detail.get("seasons", [])) if kind == "tv" and isinstance(detail.get("seasons"), list) else (0 if kind == "movie" else None),
+        "episodeId": int(episode) if kind == "tv" else 1,
+        "seasonId": int(season) if kind == "tv" else 1,
+        "tmdbId": int(media_id),
+        "imdbId": detail.get("imdbId"),
+        "enc": "2",
+        "seed": seed,
+    }
+    # Drop absent optional fields; urlencode intentionally applies the second
+    # encoding pass used by Movy's own buildQuery() after title is encoded.
+    params = {key: value for key, value in params.items() if value is not None}
+    subtitles = _sanitize_subtitles(detail.get("subtitles"))
+    if not subtitles:
+        try:
+            subtitle_url = f"{_SUBS_API}?id={media_id}"
+            if kind == "tv":
+                subtitle_url += f"&season={int(season)}&episode={int(episode)}"
+            subtitle_resp = await extractor._make_request(
+                subtitle_url, headers={"User-Agent": BROWSER_UA},
+                retries=1, timeout=ClientTimeout(total=3),
+            )
+            subtitle_payload = json.loads(subtitle_resp.text)
+            subtitles = _sanitize_subtitles(subtitle_payload if isinstance(subtitle_payload, list)
+                                            else subtitle_payload.get("subtitles", []))
+        except Exception as exc:  # noqa: BLE001 - subtitles are optional
+            logger.debug("Movy subtitles unavailable: %s", exc)
+    semaphore = asyncio.Semaphore(3)
+    found: list[dict[str, Any]] = []
+    failures: list[str] = []
 
-    logger.info("Movy: extracted %s", playlist[:100])
-    result = extractor._result(playlist, dict(_STREAM_HEADERS))
-    result["subtitles"] = _sanitize_subtitles(payload.get("subtitles"))
+    async def resolve_server(server: str) -> None:
+        async with semaphore:
+            api_url = f"{_API}/{server}/sources?{urlencode(params)}"
+            try:
+                response = await extractor._make_request(
+                    api_url, headers=dict(_API_HEADERS), retries=1,
+                    timeout=ClientTimeout(total=4),
+                )
+                payload = json.loads(decrypt_movy(response.text, seed, media_id))
+                entries = payload.get("sources") if isinstance(payload.get("sources"), list) else payload.get("streams")
+                if not isinstance(entries, list):
+                    entries = [payload] if isinstance(payload, dict) and payload.get("playlist") else []
+                for source in entries:
+                    if not isinstance(source, dict):
+                        continue
+                    playlist = str(
+                        source.get("url") or source.get("file") or source.get("src")
+                        or source.get("playlist") or ""
+                    ).strip()
+                    if not re.match(r"^https?://[^\s]+\.m3u8(?:[?#].*)?$", playlist, re.I):
+                        continue
+                    # Probe the actual master on the same selected route. A URL
+                    # string alone is not evidence that the CDN still serves it.
+                    probe = await extractor._make_request(
+                        playlist, headers=dict(_STREAM_HEADERS), retries=1,
+                        timeout=ClientTimeout(total=3),
+                    )
+                    if "#EXTM3U" not in probe.text[:4096]:
+                        continue
+                    found.append({
+                        "destination_url": playlist,
+                        "server": server,
+                        "quality": str(source.get("quality") or source.get("label") or "Auto"),
+                    })
+                    break
+            except Exception as exc:  # noqa: BLE001 - one dead server must not stop the scan
+                failures.append(f"{server}: {str(exc)[:180]}")
+                logger.debug("Movy server %s failed: %s", server, exc)
+
+    # Bounded concurrent scan: a slow/failed server cannot block all later ones.
+    await asyncio.gather(*(resolve_server(server) for server in servers))
+    if not found:
+        detail_text = "; ".join(failures[:3])
+        raise ExtractorError(
+            "Movy: no playable HLS source found on the 13 original-audio servers"
+            + (f" ({detail_text})" if detail_text else "")
+        )
+
+    # Preserve every working server as alternatives for consumers that support
+    # multi-source results; keep the first website-priority server as the
+    # standard destination_url for existing EasyProxy clients.
+    found.sort(key=lambda item: servers.index(item["server"]))
+    primary = found[0]
+    result = extractor._result(primary["destination_url"], dict(_STREAM_HEADERS))
+    result["server"] = primary["server"]
+    result["alternatives"] = found
+    result["available_servers"] = [item["server"] for item in found]
+    result["subtitles"] = subtitles
+    logger.info(
+        "Movy: %d/%d original-audio servers playable; primary=%s",
+        len(found), len(servers), primary["server"],
+    )
     return result
-
 
 class MovyExtractor(BaseExtractor):
     """Resolve ``movy.sx`` (and ``vidfast.vc``) movie/TV pages to HLS."""
+
+    REQUEST_TIMEOUT_TOTAL = 60
 
     def __init__(self, request_headers: dict | None = None, proxies: list | None = None, bypass_warp: bool = False):
         super().__init__(request_headers or {}, proxies=proxies, extractor_name="movy", bypass_warp=bypass_warp)

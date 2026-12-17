@@ -713,6 +713,27 @@ class HLSProxyExtractorHandlerMixin:
                 "mediaflow_proxy_url": f"{proxy_base}{endpoint}",
                 "query_params": q_params,
             }
+            # Multi-server extractors (Movy/CineJoy) expose every validated
+            # alternative while retaining destination_url as the default.
+            if isinstance(result.get("alternatives"), list):
+                response_data["alternatives"] = [
+                    {
+                        "server": str(item.get("server") or ""),
+                        "destination_url": str(item.get("url") or item.get("destination_url") or ""),
+                        "proxy_url": (
+                            f"{proxy_base}{endpoint}?d="
+                            f"{urllib.parse.quote(str(item.get('url') or item.get('destination_url') or ''), safe='')}"
+                            f"{header_params}"
+                        ),
+                    }
+                    for item in result["alternatives"]
+                    if isinstance(item, dict)
+                    and str(item.get("url") or item.get("destination_url") or "").startswith(("http://", "https://"))
+                ]
+            if result.get("server"):
+                response_data["server"] = result["server"]
+            if isinstance(result.get("available_servers"), list):
+                response_data["available_servers"] = result["available_servers"]
 
             logger.info(
                 "✅ Extractor OK: %s [%s]",
