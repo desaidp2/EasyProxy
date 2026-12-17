@@ -342,12 +342,17 @@ async function resolve() {
 
   let lastError = null;
   const found = [];
+  const diagnostics = [];
   for (const server of candidateServers) {
+    const diagnostic = { server: server.name, status: "trying", entries: 0, usable: 0 };
+    diagnostics.push(diagnostic);
     try {
       log("Trying server:", server.name);
       const data = await encryptedRequest(`/${server.name}/${requestPath}`, requestPayload);
       const entries = Array.isArray(data?.stream) ? data.stream : [];
+      diagnostic.entries = entries.length;
       if (!entries.length) {
+        diagnostic.status = "no_entries";
         log(`Server ${server.name} returned no stream entries`);
         continue;
       }
@@ -379,13 +384,18 @@ async function resolve() {
             target,
             subtitles: sanitizeSubtitles(entry),
           });
+          diagnostic.usable += 1;
+          diagnostic.status = "usable";
           log("Found stream:", server.name, isHls ? "HLS" : "direct");
         }
       }
     } catch (err) {
+      diagnostic.status = "error";
+      diagnostic.error = String(err?.message || err).slice(0, 180);
       log(`Server ${server.name} error:`, err.message);
       lastError = err;
     }
+    if (diagnostic.status === "trying") diagnostic.status = "no_usable_url";
   }
 
   if (found.length) {
@@ -397,6 +407,7 @@ async function resolve() {
     };
     primary.subtitles = await mergeSubtitles({ captions: primary.subtitles }, target);
     primary.alternatives = found.map(({ url, server }) => ({ url, server }));
+    primary.serverDiagnostics = diagnostics;
     log("Returned streams:", found.map((item) => item.server).join(", "));
     return primary;
   }
